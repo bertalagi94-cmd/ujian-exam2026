@@ -167,9 +167,15 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
         return
       }
 
-      // Mode "hanya tidak lulus": satu Excel berisi daftar siswa yang nilainya di bawah KKM.
+      // Mode "hanya tidak lulus": satu file (Excel atau PDF) berisi siswa yang nilainya di bawah KKM.
       if (hanyaTidakLulus) {
-        const r = await unduhTidakLulus(lengkap)
+        let r: { nama: string; jumlah: number } | null
+        if (jenis === 'pdf') {
+          const pdf = await import('@/lib/ekspor-nilai-pdf')
+          r = await pdf.unduhPdfTidakLulus(lengkap, await siapkanKopPdf())
+        } else {
+          r = await unduhTidakLulus(lengkap)
+        }
         setPesan(r
           ? { jenis: 'ok', teks: `${r.nama} diunduh: ${r.jumlah} siswa tidak lulus.` }
           : { jenis: 'ok', teks: 'Tidak ada siswa yang tidak lulus pada pilihan tersebut. File tidak dibuat.' })
@@ -301,12 +307,12 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
             <span>
               <span className="block text-sm font-medium text-slate-800">Hanya siswa yang tidak lulus</span>
               <span className="block text-xs text-slate-500 mt-0.5">
-                Satu file Excel: daftar siswa dengan nilai di bawah KKM, diurutkan per kelas dan mapel, plus ringkasan jumlahnya.
+                Satu file (Excel atau PDF): daftar siswa dengan nilai di bawah KKM, diurutkan per kelas dan mapel, plus ringkasan jumlahnya.
               </span>
             </span>
           </label>
 
-          <div className={`space-y-3 ${hanyaTidakLulus ? 'hidden' : ''}`}>
+          <div className="space-y-3">
             <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <legend className="mb-1 text-xs font-medium text-slate-500">Jenis file</legend>
               {([
@@ -328,7 +334,7 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
               ))}
             </fieldset>
 
-            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <fieldset className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${hanyaTidakLulus ? 'hidden' : ''}`}>
               <legend className="mb-1 text-xs font-medium text-slate-500">Dikemas sebagai</legend>
               {([
                 {

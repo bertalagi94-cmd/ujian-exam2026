@@ -347,3 +347,108 @@ export async function unduhZipPdf(hasil: HasilKombo[], kop: KopPdf): Promise<str
   picuUnduh(blob, nama)
   return nama
 }
+
+// ── Siswa tidak lulus ────────────────────────────────────────────────────────
+
+const KOLOM_TIDAK_LULUS: Kolom[] = [
+  { judul: 'No', lebar: 8, rata: 'center' },
+  { judul: 'NIS', lebar: 25, rata: 'left' },
+  { judul: 'Nama Siswa', lebar: 66, rata: 'left' },
+  { judul: 'Nilai Akhir', lebar: 22, rata: 'center' },
+  { judul: 'KKM', lebar: 14, rata: 'center' },
+  { judul: 'Catatan', lebar: 45, rata: 'left' },
+]
+
+interface GagalKombo { h: HasilKombo; gagal: HasilKombo['baris'] }
+
+function halamanTidakLulus(doc: jsPDF, kop: KopPdf, g: GagalKombo) {
+  let y = kopSekolah(doc, kop, 'Daftar Siswa Tidak Lulus')
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(15, 23, 42)
+  doc.text('DAFTAR SISWA TIDAK LULUS', HAL_W / 2, y, { align: 'center' })
+  y += 7
+  const info: [string, string][] = [
+    ['Mata Pelajaran', g.h.kombo.mapel_nama],
+    ['Kelas', g.h.kombo.kelas],
+  ]
+  if (kop.tahunAjaran) info.push(['Tahun Ajaran', kop.tahunAjaran])
+  info.push(['Tidak Lulus', `${g.gagal.length} dari ${g.h.baris.length} siswa`])
+  y = barisInfo(doc, y, info)
+
+  const baris = g.gagal.map((b, i) => [
+    String(i + 1), b.nis, b.nama_siswa, teksAngka(nilaiEfektif(b)), teksAngka(b.kkm),
+    b.essay_aktif && !b.dirilis ? 'Essay belum dirilis (PG saja)' : '',
+  ])
+  const lanjutan = () => {
+    doc.addPage()
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(71, 85, 105)
+    doc.text(muat(doc, `${g.h.kombo.mapel_nama} - Kelas ${g.h.kombo.kelas} (lanjutan)`, W), LM, 15)
+    return 20
+  }
+  gambarTabel(doc, y, KOLOM_TIDAK_LULUS, baris, lanjutan,
+    (_bi, ki) => (ki === 3 ? [185, 28, 28] : undefined))
+}
+
+function halamanRingkasanTidakLulus(doc: jsPDF, kop: KopPdf, daftar: GagalKombo[]) {
+  let y = kopSekolah(doc, kop, 'Ringkasan Siswa Tidak Lulus')
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(15, 23, 42)
+  doc.text('RINGKASAN SISWA TIDAK LULUS', HAL_W / 2, y, { align: 'center' })
+  y += 7
+  const info: [string, string][] = [
+    ['Kelas - Mapel', String(daftar.length)],
+    ['Total Tidak Lulus', String(daftar.reduce((a, g) => a + g.gagal.length, 0))],
+  ]
+  if (kop.tahunAjaran) info.unshift(['Tahun Ajaran', kop.tahunAjaran])
+  y = barisInfo(doc, y, info)
+
+  const kolom: Kolom[] = [
+    { judul: 'No', lebar: 8, rata: 'center' },
+    { judul: 'Kelas', lebar: 24, rata: 'left' },
+    { judul: 'Mata Pelajaran', lebar: 94, rata: 'left' },
+    { judul: 'Jumlah Siswa', lebar: 26, rata: 'center' },
+    { judul: 'Tidak Lulus', lebar: 28, rata: 'center' },
+  ]
+  const baris = daftar.map((g, i) => [
+    String(i + 1), g.h.kombo.kelas, g.h.kombo.mapel_nama, String(g.h.baris.length), String(g.gagal.length),
+  ])
+  gambarTabel(doc, y, kolom, baris, () => {
+    doc.addPage()
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(71, 85, 105)
+    doc.text('Ringkasan siswa tidak lulus (lanjutan)', LM, 15)
+    return 20
+  })
+}
+
+/**
+ * Satu PDF berisi siswa yang TIDAK LULUS (Nilai Akhir < KKM): halaman Ringkasan (bila >1 kelas-mapel),
+ * lalu tiap kelas-mapel yang punya siswa tidak lulus di halaman baru, urut per kelas lalu mapel.
+ * Mengembalikan null bila tidak ada siswa tidak lulus.
+ */
+export async function unduhPdfTidakLulus(
+  hasil: HasilKombo[], kop: KopPdf
+): Promise<{ nama: string; jumlah: number } | null> {
+  const daftar: GagalKombo[] = [...hasil]
+    .sort((a, b) =>
+      a.kombo.kelas.localeCompare(b.kombo.kelas, 'id', { numeric: true }) ||
+      a.kombo.mapel_nama.localeCompare(b.kombo.mapel_nama, 'id', { numeric: true }))
+    .map(h => ({ h, gagal: h.baris.filter(b => statusLulus(b) === 'Tidak Lulus') }))
+    .filter(g => g.gagal.length > 0)
+  if (daftar.length === 0) return null
+
+  const sekarang = new Date()
+  const doc = await dokumenBaru()
+  let terpakai = false
+  const halamanBaru = () => { if (terpakai) doc.addPage(); terpakai = true }
+  if (daftar.length > 1) {
+    halamanBaru()
+    halamanRingkasanTidakLulus(doc, kop, daftar)
+  }
+  for (const g of daftar) {
+    halamanBaru()
+    halamanTidakLulus(doc, kop, g)
+  }
+  nomorHalaman(doc, kop, sekarang)
+
+  const nama = `siswa-tidak-lulus-${tanggalFile()}.pdf`
+  picuUnduh(doc.output('blob'), nama)
+  return { nama, jumlah: daftar.reduce((a, g) => a + g.gagal.length, 0) }
+}
