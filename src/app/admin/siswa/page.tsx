@@ -6,7 +6,7 @@
 // memakainya. Tidak ada perubahan perilaku/logika.
 import type * as XLSXType from 'xlsx'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Plus, Upload, Download, Pencil, Trash2, RotateCcw, Search, FileDown, Eye, KeyRound } from 'lucide-react'
+import { Plus, Upload, Download, Pencil, Trash2, RotateCcw, Search, FileDown, Eye, KeyRound, MonitorX } from 'lucide-react'
 import { Modal, Confirm, StatusBadge, SearchInput, Pagination, EmptyState, Spinner, Toast } from '@/components/ui'
 import { apiRequest, formatDate } from '@/lib/utils'
 import { Siswa, Kelas } from '@/types'
@@ -85,6 +85,7 @@ export default function AdminSiswaPage() {
   const [formResetPassword, setFormResetPassword] = useState(true)
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const [resetId, setResetId] = useState<string | null>(null)
+  const [lepasId, setLepasId] = useState<string | null>(null)
   // Reset password MASSAL (semua siswa pada tab yang sedang aktif).
   const [resetSemuaOpen, setResetSemuaOpen] = useState(false)
   const [resetSemuaLoading, setResetSemuaLoading] = useState(false)
@@ -218,6 +219,21 @@ export default function AdminSiswaPage() {
       setResetId(null)
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Gagal reset', 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Keluarkan siswa dari semua perangkat (lepas pengikatan device ujian).
+  async function handleLepasPerangkat() {
+    if (!lepasId) return
+    setSaving(true)
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/admin/siswa/${lepasId}/lepas-perangkat`, { method: 'POST' })
+      showToast(res.message)
+      setLepasId(null)
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Gagal melepas perangkat', 'error')
     } finally {
       setSaving(false)
     }
@@ -660,6 +676,13 @@ export default function AdminSiswaPage() {
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          onClick={() => setLepasId(s.nis)}
+                          className="btn-ghost btn-icon btn-sm text-violet-600 hover:bg-violet-50"
+                          title="Keluarkan dari semua perangkat"
+                        >
+                          <MonitorX className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => setDeleteId(s.nis)}
                           className="btn-ghost btn-icon btn-sm text-red-600 hover:bg-red-50"
                           title="Hapus"
@@ -1068,6 +1091,17 @@ export default function AdminSiswaPage() {
         title="Reset Password"
         message="Password siswa akan direset ke NISN-nya. Lanjutkan?"
         confirmLabel="Reset Password"
+        variant="primary"
+        loading={saving}
+      />
+
+      <Confirm
+        open={!!lepasId}
+        onClose={() => setLepasId(null)}
+        onConfirm={handleLepasPerangkat}
+        title="Keluarkan dari Semua Perangkat"
+        message="Pengikatan perangkat ujian siswa ini akan dilepas, sehingga ia bisa login ulang di perangkat mana pun. Perangkat lama otomatis berhenti setelah siswa login di perangkat baru. Nilai, jawaban, dan sisa waktu tidak berubah. Lanjutkan?"
+        confirmLabel="Keluarkan"
         variant="primary"
         loading={saving}
       />
