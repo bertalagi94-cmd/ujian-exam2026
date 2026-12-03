@@ -10,7 +10,7 @@ import { Modal, Spinner, EmptyState } from '@/components/ui'
 import { apiRequest } from '@/lib/utils'
 import {
   type KomboNilai, type HasilKombo, type BarisNilaiEkspor,
-  unduhExcelGabungan, unduhZip, unduhTidakLulus,
+  unduhExcelGabungan, unduhZip, unduhTidakLulus, unduhAnalisisMapelExcel,
 } from '@/lib/ekspor-nilai'
 
 type JenisFile = 'excel' | 'pdf'
@@ -41,6 +41,7 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
   const [jenis, setJenis] = useState<JenisFile>('excel')
   const [kemasan, setKemasan] = useState<Kemasan>('satu')
   const [hanyaTidakLulus, setHanyaTidakLulus] = useState(false)
+  const [ringkasMapel, setRingkasMapel] = useState(false)
 
   const [bekerja, setBekerja] = useState(false)
   const [progres, setProgres] = useState({ selesai: 0, total: 0 })
@@ -164,6 +165,21 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
       const lengkap = hasil.filter((h): h is HasilKombo => !!h && h.baris.length > 0)
       if (lengkap.length === 0) {
         setPesan({ jenis: 'galat', teks: 'Tidak ada data nilai pada pilihan tersebut.' })
+        return
+      }
+
+      // Mode "ringkasan per mapel": perbandingan mapel yang dikuasai vs sulit (Excel atau PDF).
+      if (ringkasMapel) {
+        let r: { nama: string; jumlah: number } | null
+        if (jenis === 'pdf') {
+          const pdf = await import('@/lib/ekspor-nilai-pdf')
+          r = await pdf.unduhPdfAnalisisMapel(lengkap, await siapkanKopPdf())
+        } else {
+          r = await unduhAnalisisMapelExcel(lengkap)
+        }
+        setPesan(r
+          ? { jenis: 'ok', teks: `${r.nama} diunduh: ringkasan ${r.jumlah} mata pelajaran.` }
+          : { jenis: 'galat', teks: 'Tidak ada nilai (dengan KKM) yang bisa dihitung pada pilihan tersebut.' })
         return
       }
 
@@ -303,11 +319,21 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
           </div>
 
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
-            <input type="checkbox" className="mt-1" checked={hanyaTidakLulus} onChange={e => setHanyaTidakLulus(e.target.checked)} />
+            <input type="checkbox" className="mt-1" checked={hanyaTidakLulus} onChange={e => { setHanyaTidakLulus(e.target.checked); if (e.target.checked) setRingkasMapel(false) }} />
             <span>
               <span className="block text-sm font-medium text-slate-800">Hanya siswa yang tidak lulus</span>
               <span className="block text-xs text-slate-500 mt-0.5">
                 Satu file (Excel atau PDF): daftar siswa dengan nilai di bawah KKM, diurutkan per kelas dan mapel, plus ringkasan jumlahnya.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+            <input type="checkbox" className="mt-1" checked={ringkasMapel} onChange={e => { setRingkasMapel(e.target.checked); if (e.target.checked) setHanyaTidakLulus(false) }} />
+            <span>
+              <span className="block text-sm font-medium text-slate-800">Ringkasan per mapel (mapel dikuasai vs sulit)</span>
+              <span className="block text-xs text-slate-500 mt-0.5">
+                Satu file (Excel atau PDF): tiap mapel dibandingkan lewat persen lulus, rata-rata, dan selisih terhadap KKM, diurutkan dari yang paling dikuasai. Ada ringkasan per kelompok mapel dan per kelas.
               </span>
             </span>
           </label>
@@ -334,7 +360,7 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
               ))}
             </fieldset>
 
-            <fieldset className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${hanyaTidakLulus ? 'hidden' : ''}`}>
+            <fieldset className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${hanyaTidakLulus || ringkasMapel ? 'hidden' : ''}`}>
               <legend className="mb-1 text-xs font-medium text-slate-500">Dikemas sebagai</legend>
               {([
                 {

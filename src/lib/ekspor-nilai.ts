@@ -294,3 +294,164 @@ export async function unduhTidakLulus(hasil: HasilKombo[]): Promise<{ nama: stri
   XLSX.writeFile(wb, nama)
   return { nama, jumlah }
 }
+
+// ── Ringkasan per mapel (mapel mudah vs sulit) ───────────────────────────────
+
+/**
+ * Kelompok mapel DIPERKIRAKAN dari kata kunci pada nama mapel (tabel mapel tidak
+ * punya kolom kelompok). Yang tidak cocok masuk "Lainnya". Hanya untuk
+ * memudahkan membaca ringkasan, bukan data resmi.
+ */
+export function kelompokMapel(nama: string): string {
+  const n = nama.toLowerCase()
+  const ada = (...kata: string[]) => kata.some(k => new RegExp(`(^|[^a-z])${k}([^a-z]|$)`).test(n))
+  if (ada('agama', 'pai', 'pak', 'islam', 'kristen', 'katolik', 'hindu', 'buddha', 'budha', 'konghucu', 'akidah', 'aqidah', 'akhlak', 'fikih', 'fiqih', 'fiqh', 'tafsir', 'tauhid', 'quran', "qur'an", 'hadis', 'hadits', 'ski', 'budi pekerti')) return 'Agama dan Budi Pekerti'
+  if (ada('bahasa', 'bhs', 'inggris', 'indonesia', 'arab', 'jawa', 'daerah', 'mandarin', 'jepang', 'sastra')) return 'Bahasa'
+  if (ada('matematika', 'mtk', 'ipa', 'fisika', 'kimia', 'biologi', 'sains')) return 'Matematika dan IPA'
+  if (ada('ips', 'sejarah', 'geografi', 'ekonomi', 'sosiologi', 'antropologi', 'pkn', 'ppkn', 'pancasila', 'kewarganegaraan')) return 'Sosial dan Kewarganegaraan'
+  if (ada('seni', 'budaya', 'sbdp', 'prakarya', 'pkwu', 'pjok', 'olahraga', 'penjas', 'informatika', 'tik', 'komputer', 'keterampilan', 'kejuruan', 'produktif', 'kewirausahaan', 'wirausaha')) return 'Seni, Olahraga, dan Keterampilan'
+  return 'Lainnya'
+}
+
+export const KATEGORI_PAHAM = [
+  { min: 80, label: 'Dikuasai' },
+  { min: 60, label: 'Cukup' },
+  { min: 0, label: 'Perlu perhatian' },
+] as const
+
+export function kategoriPaham(persenLulus: number | null): string {
+  if (persenLulus == null) return '-'
+  return KATEGORI_PAHAM.find(k => persenLulus >= k.min)!.label
+}
+
+export interface StatMapel {
+  mapel: string
+  kelas: string        // kosong bila gabungan beberapa kelas
+  kelompok: string
+  jumlahMapel: number  // dipakai pada baris kelompok
+  siswa: number
+  lulus: number
+  persenLulus: number | null
+  rata: number | null
+  selisihKkm: number | null  // rata-rata (nilai akhir - KKM); positif = di atas KKM
+  terendah: number | null
+  tertinggi: number | null
+  belumEssay: number   // nilai yang essay-nya belum dirilis (hanya nilai PG yang terhitung)
+  kategori: string
+}
+
+const bulat1 = (x: number) => Math.round(x * 10) / 10
+
+/** Hitung statistik dari baris nilai. Hanya siswa yang punya nilai DAN KKM yang dihitung. */
+function statDari(baris: BarisNilaiEkspor[], mapel: string, kelas: string, kelompok: string, jumlahMapel = 1): StatMapel | null {
+  const sah = baris.filter(b => nilaiEfektif(b) != null && b.kkm != null)
+  if (sah.length === 0) return null
+  const nilai = sah.map(b => nilaiEfektif(b) as number)
+  const selisih = sah.map(b => (nilaiEfektif(b) as number) - (b.kkm as number))
+  const lulus = sah.filter(b => (nilaiEfektif(b) as number) >= (b.kkm as number)).length
+  const persen = Math.round((lulus / sah.length) * 100)
+  return {
+    mapel, kelas, kelompok, jumlahMapel,
+    siswa: sah.length, lulus, persenLulus: persen,
+    rata: bulat1(nilai.reduce((a, b) => a + b, 0) / nilai.length),
+    selisihKkm: bulat1(selisih.reduce((a, b) => a + b, 0) / selisih.length),
+    terendah: Math.min(...nilai), tertinggi: Math.max(...nilai),
+    belumEssay: sah.filter(b => b.essay_aktif && !b.dirilis).length,
+    kategori: kategoriPaham(persen),
+  }
+}
+
+export interface AnalisisMapel {
+  perMapel: StatMapel[]       // urut dari paling mudah (selisih KKM terbesar) ke paling sulit
+  perKelompok: StatMapel[]
+  perKelasMapel: StatMapel[]
+}
+
+export function analisisMapel(hasil: HasilKombo[]): AnalisisMapel {
+  const urutMudah = (a: StatMapel, b: StatMapel) =>
+    (b.selisihKkm ?? -Infinity) - (a.selisihKkm ?? -Infinity) || a.mapel.localeCompare(b.mapel, 'id')
+
+  const peta = new Map<string, BarisNilaiEkspor[]>()
+  for (const h of hasil) peta.set(h.kombo.mapel_nama, [...(peta.get(h.kombo.mapel_nama) ?? []), ...h.baris])
+
+  const perMapel: StatMapel[] = []
+  const perKelompokBaris = new Map<string, { baris: BarisNilaiEkspor[]; mapel: Set<string> }>()
+  for (const [nama, baris] of peta) {
+    const kel = kelompokMapel(nama)
+    const s = statDari(baris, nama, '', kel)
+    if (!s) continue
+    perMapel.push(s)
+    const g = perKelompokBaris.get(kel) ?? { baris: [], mapel: new Set<string>() }
+    g.baris.push(...baris); g.mapel.add(nama)
+    perKelompokBaris.set(kel, g)
+  }
+
+  const perKelompok: StatMapel[] = []
+  for (const [kel, g] of perKelompokBaris) {
+    const s = statDari(g.baris, kel, '', kel, g.mapel.size)
+    if (s) perKelompok.push(s)
+  }
+
+  const perKelasMapel: StatMapel[] = []
+  for (const h of hasil) {
+    const s = statDari(h.baris, h.kombo.mapel_nama, h.kombo.kelas, kelompokMapel(h.kombo.mapel_nama))
+    if (s) perKelasMapel.push(s)
+  }
+  perKelasMapel.sort((a, b) =>
+    a.kelas.localeCompare(b.kelas, 'id', { numeric: true }) || urutMudah(a, b))
+
+  return { perMapel: perMapel.sort(urutMudah), perKelompok: perKelompok.sort(urutMudah), perKelasMapel }
+}
+
+export const CATATAN_ANALISIS_MAPEL = [
+  'Cara membaca: mapel diurutkan dari yang paling dikuasai (rata-rata nilai paling jauh di ATAS KKM) sampai yang paling sulit (paling jauh di BAWAH KKM).',
+  'Selisih KKM = rata-rata (nilai akhir siswa - KKM mapel itu). Memakai selisih, bukan hanya persen lulus, agar mapel ber-KKM tinggi tidak otomatis tampak lebih sulit.',
+  `Kategori dari persen lulus: Dikuasai (${KATEGORI_PAHAM[0].min}% ke atas), Cukup (${KATEGORI_PAHAM[1].min}-${KATEGORI_PAHAM[0].min - 1}%), Perlu perhatian (di bawah ${KATEGORI_PAHAM[1].min}%).`,
+  'Kelompok mapel diperkirakan otomatis dari kata kunci pada nama mapel, bukan data resmi sekolah.',
+  'Nilai rendah bisa berarti soal terlalu sulit, bukan hanya siswa belum paham. Cek juga menu Analisis Ujian untuk melihat butir soalnya.',
+  'Mapel dengan essay yang belum dirilis hanya terhitung dari nilai PG (lihat kolom "Essay belum dirilis"). Jumlah siswa yang kecil membuat angka mudah bergeser.',
+  'Satu ujian hanyalah satu potret; kesimpulan lebih kuat bila pola yang sama muncul pada beberapa ujian.',
+]
+
+const JUDUL_STAT = ['No', 'Kelompok', 'Mata Pelajaran', 'Jumlah Siswa', 'Lulus', '% Lulus', 'Rata-rata', 'Selisih KKM', 'Terendah', 'Tertinggi', 'Kategori', 'Essay belum dirilis']
+const LEBAR_STAT = [5, 30, 30, 13, 8, 9, 10, 12, 10, 10, 17, 17]
+
+function barisStat(s: StatMapel, no: number): Sel[] {
+  return [no, s.kelompok, s.mapel, s.siswa, s.lulus, s.persenLulus == null ? '' : `${s.persenLulus}%`,
+    v(s.rata), v(s.selisihKkm), v(s.terendah), v(s.tertinggi), s.kategori, s.belumEssay || '']
+}
+
+/**
+ * Satu file Excel ringkasan per mapel: sheet "Per Mapel" (urut mudah -> sulit),
+ * "Per Kelompok", "Per Kelas-Mapel", dan "Catatan". Null bila tidak ada nilai yang bisa dihitung.
+ */
+export async function unduhAnalisisMapelExcel(hasil: HasilKombo[]): Promise<{ nama: string; jumlah: number } | null> {
+  const a = analisisMapel(hasil)
+  if (a.perMapel.length === 0) return null
+  const XLSX = await import('xlsx')
+  const wb = XLSX.utils.book_new()
+  const tambah = (nama: string, aoa: Sel[][], lebar: number[]) => {
+    const ws = XLSX.utils.aoa_to_sheet(aoa)
+    ws['!cols'] = lebar.map(wch => ({ wch }))
+    XLSX.utils.book_append_sheet(wb, ws, nama)
+  }
+
+  tambah('Per Mapel', [JUDUL_STAT, ...a.perMapel.map((s, i) => barisStat(s, i + 1))], LEBAR_STAT)
+
+  tambah('Per Kelompok', [
+    ['No', 'Kelompok', 'Jumlah Mapel', 'Jumlah Siswa', 'Lulus', '% Lulus', 'Rata-rata', 'Selisih KKM', 'Terendah', 'Tertinggi', 'Kategori'],
+    ...a.perKelompok.map((s, i) => [i + 1, s.kelompok, s.jumlahMapel, s.siswa, s.lulus, s.persenLulus == null ? '' : `${s.persenLulus}%`,
+      v(s.rata), v(s.selisihKkm), v(s.terendah), v(s.tertinggi), s.kategori] as Sel[]),
+  ], [5, 34, 13, 13, 8, 9, 10, 12, 10, 10, 17])
+
+  tambah('Per Kelas-Mapel', [
+    ['No', 'Kelas', ...JUDUL_STAT.slice(1)],
+    ...a.perKelasMapel.map((s, i) => { const r = barisStat(s, i + 1); return [r[0], s.kelas, ...r.slice(1)] as Sel[] }),
+  ], [5, 10, ...LEBAR_STAT.slice(1)])
+
+  tambah('Catatan', [['CATATAN'], ...CATATAN_ANALISIS_MAPEL.map(c => [c] as Sel[])], [140])
+
+  const nama = `ringkasan-per-mapel-${tanggalFile()}.xlsx`
+  XLSX.writeFile(wb, nama)
+  return { nama, jumlah: a.perMapel.length }
+}

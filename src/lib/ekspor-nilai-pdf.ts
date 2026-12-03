@@ -8,6 +8,7 @@
 import type { jsPDF } from 'jspdf'
 import {
   nilaiEfektif, ringkasan, statusLulus, bersihkanNama, namaUnik, picuUnduh,
+  analisisMapel, CATATAN_ANALISIS_MAPEL,
   type HasilKombo,
 } from '@/lib/ekspor-nilai'
 import { tanggalFile } from '@/lib/ekspor-akun'
@@ -451,4 +452,106 @@ export async function unduhPdfTidakLulus(
   const nama = `siswa-tidak-lulus-${tanggalFile()}.pdf`
   picuUnduh(doc.output('blob'), nama)
   return { nama, jumlah: daftar.reduce((a, g) => a + g.gagal.length, 0) }
+}
+
+// ── Ringkasan per mapel (mapel mudah vs sulit) ───────────────────────────────
+
+const teksPersen = (n: number | null) => (n == null ? '-' : `${n}%`)
+
+function judulBagian(doc: jsPDF, y: number, teks: string): number {
+  if (y + 30 > BAWAH) { doc.addPage(); y = 20 }
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(15, 23, 42)
+  doc.text(aman(teks), LM, y)
+  return y + 4
+}
+
+function lanjutanAnalisis(doc: jsPDF): number {
+  doc.addPage()
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(71, 85, 105)
+  doc.text('Ringkasan per mata pelajaran (lanjutan)', LM, 15)
+  return 20
+}
+
+/**
+ * Satu PDF ringkasan per mapel: per kelompok, per mata pelajaran (urut mudah -> sulit),
+ * per kelas-mapel, plus catatan cara membaca. Null bila tidak ada nilai yang bisa dihitung.
+ */
+export async function unduhPdfAnalisisMapel(
+  hasil: HasilKombo[], kop: KopPdf
+): Promise<{ nama: string; jumlah: number } | null> {
+  const a = analisisMapel(hasil)
+  if (a.perMapel.length === 0) return null
+
+  const sekarang = new Date()
+  const doc = await dokumenBaru()
+  let y = kopSekolah(doc, kop, 'Ringkasan Hasil Ujian per Mata Pelajaran')
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(15, 23, 42)
+  doc.text('RINGKASAN PER MATA PELAJARAN', HAL_W / 2, y, { align: 'center' })
+  y += 7
+  const info: [string, string][] = [
+    ['Mata Pelajaran', String(a.perMapel.length)],
+    ['Kelas - Mapel', String(a.perKelasMapel.length)],
+  ]
+  if (kop.tahunAjaran) info.unshift(['Tahun Ajaran', kop.tahunAjaran])
+  y = barisInfo(doc, y, info)
+
+  const warnaKategori = (rows: string[][], kol: number) => (bi: number, ki: number): Warna | undefined => {
+    if (ki !== kol) return undefined
+    const k = rows[bi][kol]
+    return k === 'Dikuasai' ? [5, 120, 85] : k === 'Perlu perhatian' ? [185, 28, 28] : undefined
+  }
+  const lanjut = () => lanjutanAnalisis(doc)
+
+  // 1) Per kelompok
+  y = judulBagian(doc, y + 2, 'Per kelompok mapel (perkiraan dari nama mapel)')
+  const kolK: Kolom[] = [
+    { judul: 'No', lebar: 8, rata: 'center' }, { judul: 'Kelompok', lebar: 58, rata: 'left' },
+    { judul: 'Mapel', lebar: 14, rata: 'center' }, { judul: 'Siswa', lebar: 14, rata: 'center' },
+    { judul: '% Lulus', lebar: 18, rata: 'center' }, { judul: 'Rata-rata', lebar: 18, rata: 'center' },
+    { judul: 'Selisih KKM', lebar: 22, rata: 'center' }, { judul: 'Kategori', lebar: 28, rata: 'center' },
+  ]
+  const barisK = a.perKelompok.map((s, i) => [String(i + 1), s.kelompok, String(s.jumlahMapel), String(s.siswa),
+    teksPersen(s.persenLulus), teksAngka(s.rata), teksAngka(s.selisihKkm), s.kategori])
+  y = gambarTabel(doc, y, kolK, barisK, lanjut, warnaKategori(barisK, 7))
+
+  // 2) Per mata pelajaran
+  y = judulBagian(doc, y + 8, 'Per mata pelajaran (dari paling dikuasai ke paling sulit)')
+  const kolM: Kolom[] = [
+    { judul: 'No', lebar: 7, rata: 'center' }, { judul: 'Kelompok', lebar: 38, rata: 'left' },
+    { judul: 'Mata Pelajaran', lebar: 42, rata: 'left' }, { judul: 'Siswa', lebar: 12, rata: 'center' },
+    { judul: '% Lulus', lebar: 15, rata: 'center' }, { judul: 'Rata-rata', lebar: 16, rata: 'center' },
+    { judul: 'Selisih KKM', lebar: 19, rata: 'center' }, { judul: 'Kategori', lebar: 31, rata: 'center' },
+  ]
+  const barisM = a.perMapel.map((s, i) => [String(i + 1), s.kelompok, s.mapel, String(s.siswa),
+    teksPersen(s.persenLulus), teksAngka(s.rata), teksAngka(s.selisihKkm), s.kategori])
+  y = gambarTabel(doc, y, kolM, barisM, lanjut, warnaKategori(barisM, 7))
+
+  // 3) Per kelas dan mapel
+  y = judulBagian(doc, y + 8, 'Per kelas dan mata pelajaran')
+  const kolKM: Kolom[] = [
+    { judul: 'No', lebar: 8, rata: 'center' }, { judul: 'Kelas', lebar: 22, rata: 'left' },
+    { judul: 'Mata Pelajaran', lebar: 44, rata: 'left' }, { judul: 'Siswa', lebar: 16, rata: 'center' },
+    { judul: '% Lulus', lebar: 20, rata: 'center' }, { judul: 'Rata-rata', lebar: 18, rata: 'center' },
+    { judul: 'Selisih KKM', lebar: 22, rata: 'center' }, { judul: 'Kategori', lebar: 30, rata: 'center' },
+  ]
+  const barisKM = a.perKelasMapel.map((s, i) => [String(i + 1), s.kelas, s.mapel, String(s.siswa),
+    teksPersen(s.persenLulus), teksAngka(s.rata), teksAngka(s.selisihKkm), s.kategori])
+  y = gambarTabel(doc, y, kolKM, barisKM, lanjut, warnaKategori(barisKM, 7))
+
+  // Catatan cara membaca
+  y += 8
+  if (y + 40 > BAWAH) y = lanjutanAnalisis(doc)
+  doc.setFont('helvetica', 'italic'); doc.setFontSize(8); doc.setTextColor(100, 116, 139)
+  for (const c of CATATAN_ANALISIS_MAPEL) {
+    for (const baris of doc.splitTextToSize(aman(`- ${c}`), W) as string[]) {
+      if (y + 4 > BAWAH) y = lanjutanAnalisis(doc)
+      doc.text(baris, LM, y)
+      y += 4
+    }
+  }
+  nomorHalaman(doc, kop, sekarang)
+
+  const nama = `ringkasan-per-mapel-${tanggalFile()}.pdf`
+  picuUnduh(doc.output('blob'), nama)
+  return { nama, jumlah: a.perMapel.length }
 }
