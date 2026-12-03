@@ -146,6 +146,40 @@ export async function POST(req: NextRequest) {
     if (terpakai >= 1 && kodeResetCocok(sesiId, nis, terpakai, kodeReset)) {
       return NextResponse.json({ valid: true, waktu_mulai: waktuMulai, reset_terpakai: terpakai, message: 'Kode benar. Ujian dilanjutkan.' })
     }
+    // FIX (overlay "minta kode reset" tersangkut setelah admin membersihkan
+    // pelanggaran): aksi admin "Bersihkan Pelanggaran" (reset_semua) mengembalikan
+    // siswa ke AKTIF dan reset_terpakai ke 0, TAPI layar siswa tidak tahu dan
+    // tetap menampilkan overlay yang meminta R1. Kode R1 yang diketik lalu selalu
+    // dijawab "Tidak ada kode reset aktif" sehingga siswa tidak punya jalan keluar.
+    //
+    // Sekarang, kalau siswa AKTIF, TIDAK ada pelanggaran yang menunggu tindak
+    // lanjut, dan kode yang diketik adalah kode giliran berikutnya (hanya orang
+    // yang menerima kode dari pengawas/admin yang tahu), overlay dilepas: balas
+    // valid:true TANPA mengubah state apa pun (jatah reset tidak terpakai).
+    //
+    // Hanya untuk input manual online (tanpa `nomor`). Antrean rekonsiliasi offline
+    // SELALU mengirim `nomor` dan tetap memakai jalur retryable di bawah, supaya
+    // entri R(N) offline tidak hilang kalau event pelanggarannya belum sampai.
+    if (siswaUjian.status === 'AKTIF' && nomorKlien === undefined) {
+      const maksCek = await ambilMaksReset(db, yayasanIdDari(auth.user))
+      const giliran = terpakai + 1
+      if (giliran <= maksCek && kodeResetCocok(sesiId, nis, giliran, kodeReset)) {
+        const { count: menunggu, error: pelErr } = await db
+          .from('pelanggaran')
+          .select('*', { count: 'exact', head: true })
+          .eq('sesi_id', sesiId)
+          .eq('nis', nis)
+          .eq('status', 'BELUM_DITINDAKLANJUTI')
+        if (!pelErr && (menunggu ?? 0) === 0) {
+          return NextResponse.json({
+            valid: true,
+            waktu_mulai: waktuMulai,
+            reset_terpakai: terpakai,
+            message: 'Tidak ada pelanggaran yang menunggu. Ujian dilanjutkan.',
+          })
+        }
+      }
+    }
     // BUG P0 (race rekonsiliasi offline — lihat reset-offline-client.ts): ini
     // BISA berarti siswa memang tidak butuh reset, TAPI juga bisa berarti
     // antrean rekonsiliasi R(N) offline ini sampai ke server LEBIH DULU
