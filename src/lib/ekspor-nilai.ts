@@ -247,3 +247,50 @@ export async function unduhZip(hasil: HasilKombo[]): Promise<string> {
   picuUnduh(blob, nama)
   return nama
 }
+
+// ── Siswa tidak lulus ────────────────────────────────────────────────────────
+
+/**
+ * Satu file Excel berisi siswa yang TIDAK LULUS (nilai berlaku < KKM), diurutkan per kelas lalu
+ * per mapel. Sheet "Ringkasan" menghitung jumlah tidak lulus per kelas–mapel; sheet "Tidak Lulus"
+ * berisi daftar siswanya. Mengembalikan null bila tidak ada satu pun siswa tidak lulus.
+ */
+export async function unduhTidakLulus(hasil: HasilKombo[]): Promise<{ nama: string; jumlah: number } | null> {
+  const urut = [...hasil].sort((a, b) =>
+    a.kombo.kelas.localeCompare(b.kombo.kelas, 'id', { numeric: true }) ||
+    a.kombo.mapel_nama.localeCompare(b.kombo.mapel_nama, 'id', { numeric: true })
+  )
+  const gagal = urut.map(h => ({ h, baris: h.baris.filter(b => statusLulus(b) === 'Tidak Lulus') }))
+  const jumlah = gagal.reduce((a, g) => a + g.baris.length, 0)
+  if (jumlah === 0) return null
+
+  const XLSX = await import('xlsx')
+  const wb = XLSX.utils.book_new()
+
+  const ringkas: Sel[][] = [
+    ['SISWA TIDAK LULUS - RINGKASAN'],
+    ['Diunduh', formatDateTime(new Date().toISOString())],
+    [],
+    ['No', 'Kelas', 'Mata Pelajaran', 'Jumlah Siswa', 'Tidak Lulus'],
+    ...gagal.map((g, i) => [i + 1, g.h.kombo.kelas, g.h.kombo.mapel_nama, g.h.baris.length, g.baris.length]),
+  ]
+  const wsR = XLSX.utils.aoa_to_sheet(ringkas)
+  wsR['!cols'] = [5, 12, 30, 13, 12].map(wch => ({ wch }))
+  XLSX.utils.book_append_sheet(wb, wsR, 'Ringkasan')
+
+  const daftar: Sel[][] = [['No', 'Kelas', 'Mata Pelajaran', 'NIS', 'Nama Siswa', 'Nilai Akhir', 'KKM', 'Catatan']]
+  let no = 0
+  for (const g of gagal) {
+    for (const b of g.baris) {
+      const catatan = b.essay_aktif && !b.dirilis ? 'Essay belum dirilis (nilai PG saja)' : ''
+      daftar.push([++no, g.h.kombo.kelas, g.h.kombo.mapel_nama, b.nis, b.nama_siswa, v(nilaiEfektif(b)), v(b.kkm), catatan])
+    }
+  }
+  const wsD = XLSX.utils.aoa_to_sheet(daftar)
+  wsD['!cols'] = [5, 10, 28, 14, 30, 11, 6, 34].map(wch => ({ wch }))
+  XLSX.utils.book_append_sheet(wb, wsD, 'Tidak Lulus')
+
+  const nama = `siswa-tidak-lulus-${tanggalFile()}.xlsx`
+  XLSX.writeFile(wb, nama)
+  return { nama, jumlah }
+}

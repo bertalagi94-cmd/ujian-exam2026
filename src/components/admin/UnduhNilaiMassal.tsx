@@ -10,7 +10,7 @@ import { Modal, Spinner, EmptyState } from '@/components/ui'
 import { apiRequest } from '@/lib/utils'
 import {
   type KomboNilai, type HasilKombo, type BarisNilaiEkspor,
-  unduhExcelGabungan, unduhZip,
+  unduhExcelGabungan, unduhZip, unduhTidakLulus,
 } from '@/lib/ekspor-nilai'
 
 type JenisFile = 'excel' | 'pdf'
@@ -40,6 +40,7 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
   const [cari, setCari] = useState('')
   const [jenis, setJenis] = useState<JenisFile>('excel')
   const [kemasan, setKemasan] = useState<Kemasan>('satu')
+  const [hanyaTidakLulus, setHanyaTidakLulus] = useState(false)
 
   const [bekerja, setBekerja] = useState(false)
   const [progres, setProgres] = useState({ selesai: 0, total: 0 })
@@ -166,6 +167,15 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
         return
       }
 
+      // Mode "hanya tidak lulus": satu Excel berisi daftar siswa yang nilainya di bawah KKM.
+      if (hanyaTidakLulus) {
+        const r = await unduhTidakLulus(lengkap)
+        setPesan(r
+          ? { jenis: 'ok', teks: `${r.nama} diunduh: ${r.jumlah} siswa tidak lulus.` }
+          : { jenis: 'ok', teks: 'Tidak ada siswa yang tidak lulus pada pilihan tersebut. File tidak dibuat.' })
+        return
+      }
+
       let namaFile: string
       if (jenis === 'pdf') {
         const pdf = await import('@/lib/ekspor-nilai-pdf')
@@ -286,7 +296,17 @@ export default function UnduhNilaiMassal({ open, onClose }: { open: boolean; onC
             })}
           </div>
 
-          <div className="space-y-3">
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+            <input type="checkbox" className="mt-1" checked={hanyaTidakLulus} onChange={e => setHanyaTidakLulus(e.target.checked)} />
+            <span>
+              <span className="block text-sm font-medium text-slate-800">Hanya siswa yang tidak lulus</span>
+              <span className="block text-xs text-slate-500 mt-0.5">
+                Satu file Excel: daftar siswa dengan nilai di bawah KKM, diurutkan per kelas dan mapel, plus ringkasan jumlahnya.
+              </span>
+            </span>
+          </label>
+
+          <div className={`space-y-3 ${hanyaTidakLulus ? 'hidden' : ''}`}>
             <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <legend className="mb-1 text-xs font-medium text-slate-500">Jenis file</legend>
               {([
